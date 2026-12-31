@@ -18,6 +18,20 @@ const GEN = {
   post:  ['Canvas roll', 'Folded sack', 'Empty sack', 'Mail sack', 'Blue mail sack', 'Royal mail sack'],
   tea:   ['Brass tap', 'Copper lid', 'Tarnished urn', 'Copper urn', 'Silver urn', 'Golden urn'],
 };
+// The workshop: ten things to improve, ten levels each, paid for in coins. A generator's levels here carry on from GMAX, where merging stops.
+// Each has a name, a first price, what a level gives, and what that number means.
+const UPMAX = 10, STEEP = 1.9, PER_TAP = 2, ROOM = 14;   // STEEP: how fast prices climb. PER_TAP: items from one tap. ROOM: self-running generators leave this many squares free
+const pct = by => n => n * by + '%', better = pct(10);
+const SHOP = {
+  hands: ['Quick hands', 250, n => (PER_TAP + n * .2).toFixed(1), 'items from every tap'],
+  tool: ['', 300, better, 'of items are a level better'], bake: ['', 300, better, 'of items are a level better'], plant: ['', 300, better, 'of items are a level better'],
+  post: ['', 300, better, 'of items are a level better'], tea: ['', 300, better, 'of items are a level better'],
+  clock: ['Clockwork', 400, n => n ? `${UPMAX + 1 - n}s` : 'Off', 'between items, without tapping'],
+  luck: ['Lucky touch', 350, pct(3), 'of merges jump an extra level'],
+  tips: ['Generous tips', 300, pct(10), 'more coins from customers'],
+  fame: ['Good name', 200, pct(10), 'more experience'],
+};
+const UPS = Object.keys(SHOP), UPALL = UPS.length * UPMAX;
 // ---- state
 const KEY = 'cloudberry-halt-v1';
 const rnd = a => a[Math.floor(Math.random() * a.length)];
@@ -36,7 +50,7 @@ const START = [
   '#5o #4e #4p A   #4o #5e C'];
 const KIND = { t: 'tool', k: 'bake', p: 'plant', o: 'post', e: 'tea' };
 function fresh() {
-  const s = { v: 2, coins: 0, done: 0, met: 0, served: 0, xp: 0, got: 0, tut: 0, cells: Array(ALL).fill(null), snow: Array(N).fill(0), ice: Array(N).fill(0), box: Array(N).fill(0), upg: { tool: 1, bake: 1 }, seen: {}, snd: 1, mus: 1, at: 0,
+  const s = { v: 2, coins: 0, done: 0, met: 0, served: 0, xp: 0, got: 0, tut: 0, cells: Array(ALL).fill(null), snow: Array(N).fill(0), ice: Array(N).fill(0), box: Array(N).fill(0), upg: { tool: 1, bake: 1 }, up: Object.fromEntries(UPS.map(k => [k, 0])), seen: {}, snd: 1, mus: 1, at: 0,
     orders: [{ who: 'ilse', need: [['tool', 2]], pay: 30 }] };
   START.flatMap(q => q.split(/ +/)).forEach((k, i) => {
     if (k === '.') return;
@@ -70,9 +84,10 @@ function clean(o) {
   s.upg = {}; s.seen = {};
   for (const k in CH) { if (o.upg?.[k]) s.upg[k] = v1 ? MAKE - 1 + int(o.upg[k], 1, 3) : int(o.upg[k], 1, GMAX); s.seen[k] = int(o.seen?.[k], 0, MAX); }
   s.upg.tool ||= 1; s.upg.bake ||= 1;
+  for (const k of UPS) s.up[k] = int(o.up?.[k], 0, UPMAX);
   // Added later, so older saves may not have them: they keep their board as it was.
   s.ice = s.ice.map((_, i) => int(o.ice?.[i], 0, 1) && s.cells[i] && !(s.cells[i].g >= MAKE) ? 1 : 0); s.box = s.box.map((_, i) => s.cells[i] ? 0 : [1, 2, 3, 10, 20, 30, 50].includes(o.box?.[i]) ? o.box[i] : 0);
-  s.xp = int(o.xp ?? s.served * 6 + s.done * 15, 0, 1e9); s.got = int(o.got, 0, STOPS.length); s.tut = v1 ? 9 : int(o.tut, 0, 9);
+  s.xp = int(o.xp ?? s.served * 6 + s.done * 15, 0, 1e9); s.got = int(o.got, 0, 9999); s.tut = v1 ? 9 : int(o.tut, 0, 9);
   const who = q => q?.who === 'ticket' ? { ...q, who: 'vane' } : q;       // saves from the first version
   s.orders = (Array.isArray(o.orders) ? o.orders : []).slice(0, QUEUE).map(who).filter(q => q && Object.hasOwn(WHO, q.who) && Array.isArray(q.need) && q.need.length && q.need.every(a => ok(a[0]))).map(q => ({ who: q.who, need: q.need.slice(0, 3).map(a => [a[0], int(a[1], 1, MAX)]), pay: int(q.pay, 1, 99999) }));
   return s;
@@ -82,13 +97,14 @@ let cloud = null, cloudReady = false, busy = false, dirty = false, timer = 0;
 function save() {
   S.at = Date.now();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {}
-  dirty = true; clearTimeout(timer); timer = setTimeout(push, 3000);
+  dirty = true; later();
 }
+const later = () => timer ||= setTimeout(() => { timer = 0; push(); }, 3000);   // not restarted by each save, so generators that run by themselves can't put it off
 async function push() {
   if (!cloudReady || busy || !dirty) return;
   busy = true; dirty = false;
   try { await cloud.set({ game: JSON.stringify(S), at: S.at }); } catch { }
-  busy = false; if (dirty) { clearTimeout(timer); timer = setTimeout(push, 3000); }
+  busy = false; if (dirty) later();
 }
 async function connect() {
   try {
@@ -114,6 +130,18 @@ const stuck = i => i < N && !!S.ice[i];            // an item caught in cobwebs:
 const loose = i => S.cells[i] && open(i) && !stuck(i);
 const same = (a, b) => a && b && a.c === b.c && (a.g ? a.g === b.g && a.g < GMAX : !b.g && a.l === b.l && a.l < MAX);
 const next = a => a.g ? { c: a.c, g: a.g + 1 } : { c: a.c, l: a.l + 1 };
+const level = a => a.g ? a.g + (a.g === GMAX ? S.up[a.c] : 0) : a.l;   // as shown to the player
+const upCost = k => Math.round(SHOP[k][1] * STEEP ** S.up[k] / 10) * 10;
+const upOpen = k => !CH[k] || S.upg[k] >= GMAX;     // merge a generator all the way first, then improve it here
+const upsDone = () => UPS.reduce((t, k) => t + S.up[k], 0);
+const nextUp = () => UPS.filter(k => upOpen(k) && S.up[k] < UPMAX).sort((a, b) => upCost(a) - upCost(b))[0];   // the cheapest one left
+const payFor = o => Math.round(o.pay * (1 + S.up.tips * .1));
+// Gifts along the line. The first twelve are written out in STOPS; after those they go on for ever, a little further apart each time.
+function stop(k) {
+  if (k < STOPS.length) return STOPS[k];
+  const n = k - STOPS.length + 1, all = Object.keys(CH);
+  return [STOPS[STOPS.length - 1][0] + 120 * n + 3 * n * (n - 1), n % 2 ? 250 + 50 * n : [all[(n / 2 - 1) % all.length], n % 4 ? 6 : 7]];
+}
 const price = a => a.g ? a.g * 2 : a.l;
 // A generator, or a part of one, can be sold only while another at least as good is at work.
 const sellable = i => { const a = S.cells[i]; return !a.g || S.cells.some((q, j) => j !== i && works(q) && q.c === a.c && q.g >= a.g); };
@@ -148,7 +176,10 @@ function burst(i, l) {
   for (let n = 0; n < 7 + l * 2; n++) { const a = Math.random() * 6.28, r = q.width * (.5 + Math.random() * .6); bit('dust', [{ transform: 'translate(0,0) scale(1)', opacity: 1 }, { transform: `translate(${Math.cos(a) * r}px,${Math.sin(a) * r + 14}px) scale(.2)`, opacity: 0 }], 480 + Math.random() * 380, 4 + Math.random() * 5); }
 }
 let fxLeft = 0;
-function mergeInto(a, b) { const it = S.cells[b]; S.cells[a] = null; if (stuck(b)) { S.ice[b] = 0; tone(1800, .25, .05); tone(2400, .3, .04, .05); } put(b, next(it)); if (fxLeft-- > 0) burst(b, it.g || it.l); melt(b); }
+function mergeInto(a, b) {
+  const it = S.cells[b], up = next(it), lucky = !up.g && up.l < MAX && Math.random() < S.up.luck * .03; if (lucky) up.l++;
+  S.cells[a] = null; if (stuck(b)) { S.ice[b] = 0; tone(1800, .25, .05); tone(2400, .3, .04, .05); } put(b, up); if (fxLeft-- > 0) burst(b, up.g || up.l); melt(b); return lucky;
+}
 function move(a, b) {
   if (a === b || !open(b) || !loose(a)) return;
   const pair = same(S.cells[a], S.cells[b]);
@@ -156,7 +187,7 @@ function move(a, b) {
   if (stuck(b) && !pair) { sel = b; render(); return toast(`Only a matching ${name(S.cells[b]).toLowerCase()} will pull that one free.`); }
   undo = null; fxLeft = 1;
   if (pair) {
-    mergeInto(a, b); const it = S.cells[b]; ping(it.g || it.l);
+    const lucky = mergeInto(a, b), it = S.cells[b]; ping(it.g || it.l); if (lucky) { toast(`Lucky touch: straight to ${name(it).toLowerCase()}!`); tone(1568, .4, .07, .16); }
     if (it.g) { if (S.tut < 3 && it.g === S.tut + 2) S.tut++; if (S.tut > 3) toast(it.g < MAKE ? `${name(it)}: ${MAKE - it.g} more to go before it works.`: it.g === MAKE ? `The ${name(it).toLowerCase()} works. Tap it!` : `${name(it)}: it gives better items now.`); }
     else learn(4);
   }
@@ -184,15 +215,39 @@ function hint() {
 }
 for (const e of ['pointerdown', 'pointermove', 'keydown']) addEventListener(e, () => quiet = Date.now());
 setInterval(hint, 1000);
-function tapGen(i) {
-  const to = freeCell(i); sel = i;
-  if (to < 0) { toast('The board is full. Merge, sell or tidy to make room.'); render(); return false; }
-  const u = S.cells[i].g - MAKE + 1, x = S.tut < GUIDE.length ? 0 : Math.random(), l = u === 1 ? (x < .9 ? 1 : 2) : u === 2 ? (x < .45 ? 1 : x < .92 ? 2 : 3) : (x < .2 ? 1 : x < .6 ? 2 : x < .93 ? 3 : 4);
-  const want = S.tut < GUIDE.length ? [] : Object.keys(S.upg).filter(k => S.upg[k] < GMAX);
-  if (want.length && Math.random() < SPARE) { const a = { c: rnd(want), g: Math.random() < .75 ? 1 : 2 }; put(to, a); toast(`A spare part: ${name(a).toLowerCase()}.`); tone(880, .2, .07, .08); }
-  else put(to, { c: S.cells[i].c, l });
-  undo = null; learn(3); tone(330 + Math.random() * 60, .07, .06); save(); render(); fly(i, to); return true;
+// Up to n items, or now and then a spare part, from the generator at i. Returns the squares they landed on.
+function produce(i, n) {
+  const a = S.cells[i], u = a.g - MAKE + 1, guided = S.tut < GUIDE.length, made = [];
+  while (n-- > 0) {
+    const to = freeCell(i); if (to < 0) break; made.push(to);
+    const want = guided ? [] : Object.keys(S.upg).filter(k => S.upg[k] < GMAX);
+    if (want.length && Math.random() < SPARE) { const q = { c: rnd(want), g: Math.random() < .75 ? 1 : 2 }; put(to, q); toast(`A spare part: ${name(q).toLowerCase()}.`); tone(880, .2, .07, .08); continue; }
+    const x = guided ? 0 : Math.random(), l = u === 1 ? (x < .9 ? 1 : 2) : u === 2 ? (x < .45 ? 1 : x < .92 ? 2 : 3) : (x < .2 ? 1 : x < .6 ? 2 : x < .93 ? 3 : 4);
+    put(to, { c: a.c, l: l + (a.g === GMAX && Math.random() < S.up[a.c] * .1 ? 1 : 0) });
+  }
+  return made;
 }
+function tapGen(i) {
+  const n = S.tut < GUIDE.length ? 1 : Math.floor(PER_TAP + S.up.hands * .2 + Math.random() + 1e-9), made = produce(i, n); sel = i;
+  if (!made.length) { toast('The board is full. Merge, sell or tidy to make room.'); render(); return false; }
+  undo = null; learn(3); tone(330 + Math.random() * 60, .07, .06); save(); render(); made.forEach(to => fly(i, to)); return true;
+}
+// Clockwork: once bought, a generator makes something by itself every few seconds, for a waiting customer if it can.
+// It holds off during a touch, so that a drag or a tap is never disturbed, and while the board is getting full.
+let ranAt = 0, touching = 0;
+addEventListener('pointerdown', () => touching = Infinity, true);
+for (const e of ['pointerup', 'pointercancel', 'blur']) addEventListener(e, () => touching = Date.now() + 150, true);
+function clockwork() {
+  const now = Date.now();
+  if (!S.up.clock || now < touching || now - ranAt < (UPMAX + 1 - S.up.clock) * 1000 || S.tut < GUIDE.length || working || document.hidden || !$('modal').hidden) return;
+  if (S.cells.filter((a, i) => i < N && !a && open(i)).length <= ROOM) return;
+  const all = S.cells.map((a, i) => i).filter(i => i < N && works(S.cells[i]) && loose(i)), asked = all.filter(i => S.orders.some(o => o.need.some(([k]) => k === S.cells[i].c)));
+  if (!all.length) return;
+  const i = rnd(asked.length ? asked : all), made = produce(i, 1); ranAt = now;
+  if (undo && made.includes(undo[0])) undo = null;   // its square has been taken
+  save(); render(); made.forEach(to => fly(i, to));
+}
+setInterval(clockwork, 200);
 function tidy() {
   let made = 0, again = true; fxLeft = 6;
   while (again) {
@@ -211,8 +266,8 @@ function sell(i) { const a = S.cells[i]; if (!sellable(i)) return; undo = [i, a]
 function unsell() { const [i, a] = undo; undo = null; S.coins = Math.max(0, S.coins - price(a)); S.cells[i] = a; sel = i; save(); render(); }
 function deliver(n) {
   const o = S.orders[n], m = match(o); if (m.includes(-1)) return;
-  m.forEach(i => S.cells[i] = null); S.coins += o.pay; S.served++; S.xp += o.need.reduce((t, [, l]) => t + l, 0); learn(5); S.orders.splice(n, 1); S.orders.splice(n, 0, newOrder());
-  sel = -1; undo = null; [523, 659, 784].forEach((f, i) => tone(f, .16, .08, i * .08)); toast(`${WHO[o.who][0]} paid ${o.pay} coins.`); save(); render();
+  const pay = payFor(o); m.forEach(i => S.cells[i] = null); S.coins += pay; S.served++; S.xp += Math.round(o.need.reduce((t, [, l]) => t + l, 0) * (1 + S.up.fame * .1)); learn(5); S.orders.splice(n, 1); S.orders.splice(n, 0, newOrder());
+  sel = -1; undo = null; [523, 659, 784].forEach((f, i) => tone(f, .16, .08, i * .08)); toast(`${WHO[o.who][0]} paid ${pay.toLocaleString()} coins.`); save(); render();
 }
 let working = false;                              // true while a repair is being shown, so a second one can't start
 function repair() {
@@ -235,13 +290,19 @@ function placeGen(k) {
 function chapterEnd(n) {
   const won = []; S.box.forEach((b, i) => { if (b && b <= n) { S.box[i] = 0; put(i, { c: rnd(kinds()), l: Math.min(MAX, n + 4) }); won.push(S.cells[i]); } });
   save(); render();
-  modal(`<div class="plate">Chapter ${n} done</div><h2>${CHAPTERS[n - 1][0]}</h2><p>${CHAPTERS[n - 1][1]}</p>${won.length ? `<div class="won">${won.map(a => `<figure>${art(a)}<figcaption>${name(a)}</figcaption></figure>`).join('')}</div><p>The locked luggage has opened, and this was inside.</p>` : ''}${n === 3 ? `<p>It took you ${S.served} orders. The workbench stays open for as long as you like.</p>` : ''}<div class="row"><button class="pb" id="ok">${n < 3 ? `Start chapter ${n + 1}` : 'Keep playing'}</button></div>`, 'card');
+  modal(`<div class="plate">Chapter ${n} done</div><h2>${CHAPTERS[n - 1][0]}</h2><p>${CHAPTERS[n - 1][1]}</p>${won.length ? `<div class="won">${won.map(a => `<figure>${art(a)}<figcaption>${name(a)}</figcaption></figure>`).join('')}</div><p>The locked luggage has opened, and this was inside.</p>` : ''}${n === 3 ? `<p>It took you ${S.served} orders. Next, the workshop: tap the clipboard to spend your coins on ${UPALL} upgrades.</p>` : ''}<div class="row"><button class="pb" id="ok">${n < 3 ? `Start chapter ${n + 1}` : 'Keep playing'}</button></div>`, 'card');
   $('ok').onclick = close;
+}
+function upgrade(k) {
+  if (!upOpen(k) || S.up[k] >= UPMAX || S.coins < upCost(k)) return;
+  S.coins -= upCost(k); S.up[k]++; const n = upsDone(); [523, 659, 784, 1047].forEach((f, i) => tone(f, .2, .08, i * .07));
+  if (n === UPALL) toast(`All ${UPALL} upgrades are done. The workshop has nothing left to teach you!`); else if (n % 10 === 0) toast(`${n} of ${UPALL} upgrades done!`);
+  save(); render();
 }
 // Stops along the line: experience reaches them in order, and each one holds a gift.
 function claim() {
-  const st = STOPS[S.got]; if (!st || S.xp < st[0]) return;
-  if (typeof st[1] === 'number') { S.coins += st[1]; toast(`You collected ${st[1]} coins.`); }
+  const st = stop(S.got); if (S.xp < st[0]) return;
+  if (typeof st[1] === 'number') { S.coins += st[1]; toast(`You collected ${st[1].toLocaleString()} coins.`); }
   else {
     let to = freeCell(MID); if (to < 0) for (let i = N; i < ALL && to < 0; i++) if (!S.cells[i]) to = i;
     if (to < 0) return toast('Make a space on the board first, then collect this.');
@@ -286,6 +347,8 @@ $('board').innerHTML = Array.from({ length: N }, (_, i) => mk(i)).join('');
 $('rack').innerHTML = '<span>Bag</span>' + Array.from({ length: ALL - N }, (_, i) => mk(N + i)).join('');
 const els = [...document.querySelectorAll('.cell')], keys = [];
 let sceneDone = -1;
+// Rewrites part of the page only if it changed, so that a redraw can't swallow a tap or lose the keyboard's place.
+const drawn = {}, draw = (id, html) => { if (drawn[id] !== html) $(id).innerHTML = drawn[id] = html; };
 const still = matchMedia('(prefers-reduced-motion:reduce)').matches;
 function render() {
   const w = wants();
@@ -294,26 +357,26 @@ function render() {
     if (keys[i] !== key) { keys[i] = key; el.innerHTML = sn ? pic(sn > 1 ? 'dirt' + (1 + i * 5 % 3) : i % 3 ? 'dirt0' : 'dirt4') : bx ? `<span class="bub">${bx < 10 ? pic('boxed') : COIN + `<b>${bx}</b>`}</span>${pic('i_lock', 'lock')}${bx < 10 ? `<em>${bx}</em>` : ''}` : a ? art(a) : ''; }
     el.className = 'cell' + (sn ? ' snow s' + sn : '') + (bx ? ' box' : '') + (ic ? ' ice' : '') + (!sn && !ic && a && !a.g && w[a.c + a.l] ? ' want' : '') + (i === sel ? ' sel' : '') + (!sn && works(a) ? ' gen' : '');
     if (pops.has(i)) { void el.offsetWidth; el.classList.add('pop'); }
-    el.setAttribute('aria-label', sn ? 'Debris' : bx >= 10 ? `Locked bubble, ${bx} coins` : bx ? 'Locked luggage, opens after chapter ' + bx : a ? (ic ? 'Cobwebbed ' : '') + name(a) + (works(a) ? ', generator' : a.g ? ', generator part' : '') + ', level ' + (a.g || a.l) : i < N ? 'Empty' : 'Empty rack space');
+    el.setAttribute('aria-label', sn ? 'Debris' : bx >= 10 ? `Locked bubble, ${bx} coins` : bx ? 'Locked luggage, opens after chapter ' + bx : a ? (ic ? 'Cobwebbed ' : '') + name(a) + (works(a) ? ', generator' : a.g ? ', generator part' : '') + ', level ' + level(a) : i < N ? 'Empty' : 'Empty rack space');
   });
   pops.clear();
   $('coins').textContent = S.coins.toLocaleString();
-  $('orders').innerHTML = S.orders.map((o, n) => {
-    const m = match(o), ok = !m.includes(-1);
-    return `<div class="ord ${ok ? 'rdy' : ''}" data-n="${n}"><div class="por" title="${WHO[o.who][0]}, ${WHO[o.who][1]}">${face(o.who)}</div><span class="pay">${COIN}+${o.pay}</span><div class="need">${o.need.map(([k, l], j) => `<span class="${m[j] >= 0 ? 'ok' : ''}" title="${CH[k][1][l - 1]}">${itemPic(k, l)}</span>`).join('')}</div><button class="go" id="ord-${n}" ${ok ? '' : 'disabled'} aria-label="${ok ? 'Serve ' : ''}${WHO[o.who][0]}${ok ? '' : ' wants'} ${o.need.map(([k, l]) => CH[k][1][l - 1]).join(' and ')} for ${o.pay} coins">Serve</button></div>`;
-  }).join('');
-  const ch = Math.min(2, Math.floor(S.got / 4)), stops = STOPS.slice(ch * 4, ch * 4 + 4), from = ch ? STOPS[ch * 4 - 1][0] : 0, ready = S.got < STOPS.length && S.xp >= STOPS[S.got][0];
+  draw('orders', S.orders.map((o, n) => {
+    const m = match(o), ok = !m.includes(-1), pay = payFor(o);
+    return `<div class="ord ${ok ? 'rdy' : ''}" data-n="${n}"><div class="por" title="${WHO[o.who][0]}, ${WHO[o.who][1]}">${face(o.who)}</div><span class="pay">${COIN}+${pay}</span><div class="need">${o.need.map(([k, l], j) => `<span class="${m[j] >= 0 ? 'ok' : ''}" title="${CH[k][1][l - 1]}">${itemPic(k, l)}</span>`).join('')}</div><button class="go" id="ord-${n}" ${ok ? '' : 'disabled'} aria-label="${ok ? 'Serve ' : ''}${WHO[o.who][0]}${ok ? '' : ' wants'} ${o.need.map(([k, l]) => CH[k][1][l - 1]).join(' and ')} for ${pay} coins">Serve</button></div>`;
+  }).join(''));
+  const over = S.done >= TASKS.length, ch = Math.floor(S.got / 4), stops = [0, 1, 2, 3].map(i => stop(ch * 4 + i)), from = ch ? stop(ch * 4 - 1)[0] : 0, ready = S.xp >= stop(S.got)[0];
   const pos = stops.reduce((p, [x], i) => { const lo = i ? stops[i - 1][0] : from; return p + 25 * Math.max(0, Math.min(1, (S.xp - lo) / (x - lo))); }, 0);
-  $('line').innerHTML = `<div class="hd"><b><small>Chapter ${Math.min(3, Math.floor(S.done / 4) + 1)}</small>${CHAPTERS[Math.min(2, Math.floor(S.done / 4))][0]}</b><span>${ready ? 'Tap your gift' : S.got < STOPS.length ? `${S.xp} / ${STOPS[S.got][0]}` : S.xp}${pic('i_xp')}</span></div><div class="rail"><i style="width:${pos}%"></i>${stops.map(([x, r], i) => { const k = ch * 4 + i, st = k < S.got ? 'had' : k === S.got && ready ? 'now' : ''; return `<button class="stop ${st}" style="left:${(i + 1) * 25}%" ${st === 'now' ? 'id="claim"' : 'disabled'} aria-label="Gift at ${x} experience${st === 'had' ? ', collected' : st === 'now' ? ', ready to collect' : ''}">${typeof r === 'number' ? COIN + `<small>${r}</small>` : itemPic(r[0], r[1])}</button>`; }).join('')}</div>`;
+  draw('line', `<div class="hd"><b><small>${over ? `Level ${S.got + 1}` : `Chapter ${Math.floor(S.done / 4) + 1}`}</small>${over ? 'Down the line' : CHAPTERS[Math.floor(S.done / 4)][0]}</b><span>${ready ? 'Tap your gift' : `${S.xp.toLocaleString()} / ${stop(S.got)[0].toLocaleString()}`}${pic('i_xp')}</span></div><div class="rail"><i style="width:${pos}%"></i>${stops.map(([x, r], i) => { const k = ch * 4 + i, st = k < S.got ? 'had' : k === S.got && ready ? 'now' : ''; return `<button class="stop ${st}" style="left:${(i + 1) * 25}%" ${st === 'now' ? 'id="claim"' : 'disabled'} aria-label="Gift at ${x} experience${st === 'had' ? ', collected' : st === 'now' ? ', ready to collect' : ''}">${typeof r === 'number' ? COIN + `<small>${r}</small>` : itemPic(r[0], r[1])}</button>`; }).join('')}</div>`);
   if (sceneDone !== S.done) { sceneDone = S.done; showScene(S.done); }
-  const t = TASKS[S.done], can = t && S.coins >= t[1];
-  $('task').innerHTML = t ? `<span class="who">${face(t[3][0][0])}</span><div class="job"><h2>${t[0]}</h2><p>${t[2]}</p></div><button class="pb" id="fix" ${can ? '' : 'disabled'} aria-label="Start: ${t[1]} coins">${can ? 'Start ' : ''}${COIN}${can ? '' : S.coins.toLocaleString() + '/'}${t[1].toLocaleString()}</button>` : `<span class="who">${face('corrin')}</span><div class="job"><h2>The night train runs again</h2><p>Every repair is done, and passengers will keep on coming for as long as you’d like to serve them.</p></div>`;
-  $('task').insertAdjacentHTML('beforeend', `<div id="prog" title="${S.done} of ${TASKS.length} repairs">${TASKS.map((_, i) => `<i class="${i < S.done ? 'd' : ''}"></i>`).join('')}</div>`);
+  const t = TASKS[S.done], up = nextUp(), can = t ? S.coins >= t[1] : up && S.coins >= upCost(up), n = upsDone();
+  draw('task', (t ? `<span class="who">${face(t[3][0][0])}</span><div class="job"><h2>${t[0]}</h2><p>${t[2]}</p></div><button class="pb" id="fix" ${can ? '' : 'disabled'} aria-label="Start: ${t[1]} coins">${can ? 'Start ' : ''}${COIN}${can ? '' : S.coins.toLocaleString() + '/'}${t[1].toLocaleString()}</button>` : `<span class="who">${face('corrin')}</span><div class="job"><h2>${up ? `Workshop: ${n} of ${UPALL}` : 'The night train runs again'}</h2><p>${up ? `Next: ${upName(up)}, for ${upCost(up).toLocaleString()} coins.` : `All ${UPALL} upgrades are done, and there are always more gifts down the line.`}</p></div>${up ? '<button class="pb" id="to-shop">Upgrade</button>' : ''}`)
+    + (t ? `<div id="prog" title="${S.done} of ${TASKS.length} repairs">${TASKS.map((_, i) => `<i class="${i < S.done ? 'd' : ''}"></i>`).join('')}</div>` : `<div id="prog" title="${n} of ${UPALL} upgrades">${UPS.map((_, i) => `<i class="${i < Math.floor(n / UPMAX) ? 'd' : ''}"></i>`).join('')}</div>`));
   $('rumour').textContent = `“${RUMOURS[S.served % RUMOURS.length]}”`;
   $('mark').hidden = !t; if (t) { const [x, y] = spot(S.done); $('mark').style.left = x + '%'; $('mark').style.top = y + '%'; $('mark').setAttribute('aria-label', 'Next repair: ' + t[0]); $('mark').classList.toggle('dot', !!can); }
-  const shelf = Object.keys(CH).map(k => `<button data-k="${k}" ${S.upg[k] ? '' : 'disabled'}>${genPic(k, S.upg[k] || MAKE)}<span>${S.upg[k] ? GEN[k][S.upg[k] - 1] : 'Locked'}</span>${S.upg[k] ? `<span>${S.seen[k] || 0} of ${MAX} found</span>` : ''}</button>`).join(''); $('gens').innerHTML = shelf;
+  const shelf = Object.keys(CH).map(k => `<button data-k="${k}" ${S.upg[k] ? '' : 'disabled'}>${genPic(k, S.upg[k] || MAKE)}<span>${S.upg[k] ? GEN[k][S.upg[k] - 1] : 'Locked'}</span>${S.upg[k] ? `<span>${S.seen[k] || 0} of ${MAX} found</span>` : ''}</button>`).join(''); draw('gens', shelf);
   $('t-station').classList.toggle('dot', ready);
-  $('chores').classList.toggle('dot', !!can); $('chap').textContent = Math.min(3, Math.floor(S.done / 4) + 1); $('front').style.backgroundImage = `url(${url('st' + S.done)})`;
+  $('chores').classList.toggle('dot', !!can); $('chap').textContent = over ? S.got + 1 : Math.floor(S.done / 4) + 1; $('front').style.backgroundImage = `url(${url('st' + S.done)})`;
   const kept = S.cells.slice(N).filter(Boolean).length; $('kept').textContent = kept; $('kept').hidden = !kept;
   $('mus').classList.toggle('off', !S.mus); $('snd').classList.toggle('off', !S.snd);
   $('mus').setAttribute('aria-pressed', !!S.mus); $('snd').setAttribute('aria-pressed', !!S.snd);
@@ -348,16 +411,17 @@ function info() {
     txt = undo ? `Sold: ${name(undo[1]).toLowerCase()}.` : S.served < 1 ? '<b>MERGE</b> two matching things. <b>TAP</b> a generator to produce more.' : '<b>TAP</b> an item to read its details here.';
     act = undo ? b('a-undo', 'Undo', `${COIN}-${price(undo[1])}`) : '';
   } else if (a.g) {
-    head = `${name(a)} (Lvl ${a.g})`;
+    head = `${name(a)} (Lvl ${level(a)})`;
     txt = stuck(sel) ? '<b>MERGE</b> a matching one onto it to pull it out of the cobwebs.' : (a.g < GMAX ? '<b>MERGE</b> to reach its next level. ' : '') + (works(a) ? '<b>TAP</b> to produce new items.' : `It works from level ${MAKE}.`);
-    act = b('a-chain', 'Items') + (sellable(sel) ? b('a-sell', 'Sell', `${COIN}+${price(a)}`) : '');
+    const grow = a.g === GMAX && S.up[a.c] < UPMAX, spare = sellable(sel);   // there is room for two buttons; the journal shows the items too
+    act = (grow && spare ? '' : b('a-chain', 'Items')) + (grow ? b('a-up', 'Upgrade') : '') + (spare ? b('a-sell', 'Sell', `${COIN}+${price(a)}`) : '');
   } else if (stuck(sel)) {
     head = `${name(a)} (Lvl ${a.l})`; txt = '<b>MERGE</b> a matching one onto it to pull it out of the cobwebs.';
   } else {
     head = `${name(a)} (Lvl ${a.l})`; txt = a.l < MAX ? '<b>MERGE</b> to reach its next level.' : ABOUT[a.c][a.l - 1];
     act = (a.l < MAX ? b('a-boost', 'Boost') : '') + (a.l > 1 ? b('a-split', 'Split') : '') + b('a-sell', 'Sell', `${COIN}+${a.l}`);
   }
-  $('info').className = head ? 'on' : ''; $('info').innerHTML = (head ? `<h3>${head}</h3>` : '') + `<div class="txt">${txt}</div><div class="act">${act}</div>`;
+  $('info').className = head ? 'on' : ''; draw('info', (head ? `<h3>${head}</h3>` : '') + `<div class="txt">${txt}</div><div class="act">${act}</div>`);
 }
 let tt; function toast(s) { $('toast').textContent = s; $('toast').classList.add('on'); clearTimeout(tt); tt = setTimeout(() => $('toast').classList.remove('on'), 2600); }
 
@@ -389,7 +453,7 @@ function story(lines, then) {
 // Anywhere on a story scene moves it on, unless there is a choice to make.
 $('modal').addEventListener('click', ev => { if (!ev.target.closest('button') && $('modal').className === 'stage') $('next')?.click(); });
 const intro = () => story(INTRO, () => { S.met = 1; save(); view('bench'); });
-function chain(k) { modal(`<div class="plate">${CH[k][0]}</div><div class="chain six">${GEN[k].map((s, i) => `<span class="${i < (S.upg[k] || 0) ? '' : 'un'}" title="${i < (S.upg[k] || 0) ? s : 'Not found yet'}">${genPic(k, i + 1)}</span>`).join('')}</div><p>It produces from level ${MAKE}, and each level after that gives better items. Spare parts turn up while you tap.</p><div class="chain">${CH[k][1].map((s, i) => `<span class="${i < (S.seen[k] || 0) ? '' : 'un'}" title="${i < (S.seen[k] || 0) ? CH[k][1][i] : 'Not found yet'}">${itemPic(k, i + 1)}</span>`).join('')}</div><p>Two of a kind make the next one along.</p><div class="row"><button class="pb" id="ok">Close</button></div>`, 'card'); $('ok').onclick = close; }
+function chain(k) { modal(`<div class="plate">${CH[k][0]}</div><div class="chain six">${GEN[k].map((s, i) => `<span class="${i < (S.upg[k] || 0) ? '' : 'un'}" title="${i < (S.upg[k] || 0) ? s : 'Not found yet'}">${genPic(k, i + 1)}</span>`).join('')}</div><p>It produces from level ${MAKE}, and each level after that gives better items. Spare parts turn up while you tap. ${S.upg[k] >= GMAX ? `The workshop has taken it to level ${GMAX + S.up[k]} of ${GMAX + UPMAX}.` : `From level ${GMAX}, the workshop takes over.`}</p><div class="chain">${CH[k][1].map((s, i) => `<span class="${i < (S.seen[k] || 0) ? '' : 'un'}" title="${i < (S.seen[k] || 0) ? CH[k][1][i] : 'Not found yet'}">${itemPic(k, i + 1)}</span>`).join('')}</div><p>Two of a kind make the next one along.</p><div class="row"><button class="pb" id="ok">Close</button></div>`, 'card'); $('ok').onclick = close; }
 // The journal: the latest rumour, and every generator with what it has made.
 function journal() {
   modal(`<div class="plate">Journal</div><button class="x" id="ok" aria-label="Close">×</button><h3 class="rule">Heard at the counter</h3><p class="rum">${$('rumour').textContent}</p><h3 class="rule">Your collection</h3><div class="shelf">${$('gens').innerHTML}</div>`, 'card');
@@ -398,16 +462,37 @@ function journal() {
 // The clipboard: the next repair, what it earns, and how far along the chapter is.
 function chores() {
   learn(6); save();
-  const t = TASKS[S.done], can = t && S.coins >= t[1], c = Math.min(2, Math.floor(S.done / 4)), n = S.done - c * 4;
-  modal(`<div class="plate">Chores</div><button class="x" id="ok" aria-label="Close">×</button>` + (t ? `<div class="note"><span>${face(t[3][0][0])}</span><div><h2>${t[0]}</h2><p>${t[2]}</p></div></div><h3 class="rule">Rewards</h3><div class="gifts"><span>${pic('i_xp')}<b>15</b></span>${t[4] ? `<span>${genPic(t[4], MAKE)}<b>New</b></span>` : ''}</div><button class="pb green" id="start" ${can ? '' : 'disabled'}>Start ${COIN}${t[1].toLocaleString()}</button>${can ? '' : `<p class="short">Serve customers to earn ${(t[1] - S.coins).toLocaleString()} more coins.</p>`}` : '<p class="short">Every chore is done, and the night train runs again.</p>')
-    + `<button class="see" id="see">See the station</button><div class="day"><div class="cal"><small>Chapter</small><b>${c + 1}</b></div><div class="seg">${[0, 1, 2, 3].map(i => `<i class="${i < n ? 'd' : ''}"></i>`).join('')}</div><span>${pic('boxed')}</span></div>`, 'card');
+  const t = TASKS[S.done]; if (!t) return shop();
+  const can = S.coins >= t[1], c = Math.floor(S.done / 4), n = S.done - c * 4;
+  modal(`<div class="plate">Chores</div><button class="x" id="ok" aria-label="Close">×</button>` + `<div class="note"><span>${face(t[3][0][0])}</span><div><h2>${t[0]}</h2><p>${t[2]}</p></div></div><h3 class="rule">Rewards</h3><div class="gifts"><span>${pic('i_xp')}<b>15</b></span>${t[4] ? `<span>${genPic(t[4], MAKE)}<b>New</b></span>` : ''}</div><button class="pb green" id="start" ${can ? '' : 'disabled'}>Start ${COIN}${t[1].toLocaleString()}</button>${can ? '' : `<p class="short">Serve customers to earn ${(t[1] - S.coins).toLocaleString()} more coins.</p>`}
+    <div class="row"><button class="see" id="see">See the station</button><button class="see" id="to-shop2">Workshop (${upsDone()} of ${UPALL})</button></div><div class="day"><div class="cal"><small>Chapter</small><b>${c + 1}</b></div><div class="seg">${[0, 1, 2, 3].map(i => `<i class="${i < n ? 'd' : ''}"></i>`).join('')}</div><span>${pic('boxed')}</span></div>`, 'card');
   $('ok').onclick = close; $('see').onclick = () => { close(); view('station'); };
-  if (t) $('start').onclick = () => { $('modal').hidden = true; repair(); };
+  $('to-shop2').onclick = () => shop(); $('start').onclick = () => { $('modal').hidden = true; repair(); };
+}
+// The workshop. It redraws in place after each upgrade, so the list stays where it was scrolled to.
+const upName = k => CH[k] ? GEN[k][GMAX - 1] : SHOP[k][0];
+const upPic = k => CH[k] ? genPic(k, GMAX) : k === 'tips' ? COIN : pic({ hands: 'i_hand', clock: 'tool2', luck: 'plant7', fame: 'i_xp' }[k]);
+function shop(show) {
+  modal(`<div class="plate">Workshop</div><button class="x" id="ok" aria-label="Close">×</button><div id="purse"></div><div id="ups"></div>`, 'card');
+  const fill = () => {
+    $('purse').innerHTML = `<b>${upsDone()} of ${UPALL} upgrades</b><span>${COIN}${S.coins.toLocaleString()}</span>`;
+    $('ups').innerHTML = UPS.map(k => {
+      const n = S.up[k], full = n >= UPMAX, val = SHOP[k][2], ok = upOpen(k);
+      return `<div class="up ${full ? 'full' : ''}" id="row-${k}"><span class="pi">${upPic(k)}</span><div><h3>${upName(k)}<small>Lvl ${CH[k] ? (ok ? GMAX + n : S.upg[k] || 0) : n}</small></h3><p>${ok ? `<b>${val(n)}${full ? '' : ' → ' + val(n + 1)}</b> ${SHOP[k][3]}` : `Merge parts to level ${GMAX} first.`}</p><div class="pips">${Array.from({ length: UPMAX }, (_, i) => `<i class="${i < n ? 'd' : ''}"></i>`).join('')}</div></div>${full ? '<em>Done</em>' : `<button class="pb" data-k="${k}" ${ok && S.coins >= upCost(k) ? '' : 'disabled'} aria-label="Upgrade ${upName(k)} for ${upCost(k)} coins">${ok ? COIN + upCost(k).toLocaleString() : pic('i_lock')}</button>`}</div>`;
+    }).join('');
+  };
+  fill(); $('ok').onclick = close; ($('ups').querySelector(`.pb[data-k="${show}"]:not(:disabled)`) || $('ok')).focus({ preventScroll: !show });
+  if (show) $('row-' + show).scrollIntoView({ block: 'nearest' });
+  $('ups').onclick = ev => {
+    const k = ev.target.closest('.pb')?.dataset.k; if (!k) return; upgrade(k); fill();
+    if (!still) $('row-' + k).querySelector('.pi').animate([{ transform: 'scale(1)' }, { transform: 'scale(1.3) rotate(-6deg)' }, { transform: 'scale(1)' }], 320);
+    ($('ups').querySelector(`.pb[data-k="${k}"]:not(:disabled)`) || $('ok')).focus({ preventScroll: true });
+  };
 }
 const pack = () => btoa(JSON.stringify(S));
 function menu() {
   modal(`<div class="plate">Menu</div><p>Your game saves by itself. To move it to or from another device, copy the code there, paste it here and choose Load code.</p><textarea id="code" aria-label="Save code" spellcheck="false"></textarea><div class="row"><button class="pb q" id="wipe">Start over</button><button class="pb q" id="load">Load code</button><button class="pb q" id="copy">Copy code</button><button class="pb" id="ok">Close</button></div>
-<p><b>Boost</b> raises an item one level, <b>Split</b> turns it into two of the level below, and <b>Tidy up</b> merges every spare pair (the broom), but leaves working generators alone. All three are free and unlimited. On a keyboard, use the arrow keys to move around, Enter to pick an item up or put it down, and Enter to tap a generator.</p><p class="ver">Version ${VERSION}</p>`, 'card');
+<p><b>Boost</b> raises an item one level, <b>Split</b> turns it into two of the level below, and <b>Tidy up</b> merges every spare pair (the broom), but leaves working generators alone. All three are free and unlimited. The <b>Workshop</b>, on the clipboard, sells ${UPALL} upgrades. On a keyboard, use the arrow keys to move around, Enter to pick an item up or put it down, and Enter to tap a generator.</p><p class="ver">Version ${VERSION}</p>`, 'card');
   $('code').value = pack(); $('ok').onclick = close;
   $('copy').onclick = async () => { try { await navigator.clipboard.writeText($('code').value); toast('Save code copied.'); } catch { $('code').select(); toast(document.execCommand('copy') ? 'Save code copied.' : 'Hold the code, then choose Copy.'); } };
   $('load').onclick = () => { let s = null; try { s = clean(JSON.parse(atob($('code').value.trim()))); } catch {} if (!s) return toast('That code isn’t a Cloudberry Halt save.'); S = s; fillOrders(); sel = -1; undo = null; save(); render(); close(); toast('Game loaded.'); };
@@ -423,7 +508,7 @@ document.querySelector('.tray').addEventListener('pointerdown', ev => {
   const i = +el.dataset.i; if (i < N && S.box[i] && !S.snow[i]) toast(S.box[i] < 10 ? `This luggage opens when you finish chapter ${S.box[i]}.` : 'Merge two items beside this bubble to pop it.');
   if (!open(i) || !S.cells[i]) { if (sel >= 0) { sel = -1; render(); } return; }
   drag = { i, x: ev.clientX, y: ev.clientY, id: ev.pointerId };
-  if (works(S.cells[i]) && !stuck(i)) drag.hold = setTimeout(() => { const d = drag; d.held = true; const go = () => { if (!tapGen(i)) clearInterval(d.rep); }; d.rep = setInterval(go, 130); go(); }, 380);
+  if (works(S.cells[i]) && !stuck(i)) drag.hold = setTimeout(() => { const d = drag; d.held = true; const go = () => { if (!tapGen(i)) clearInterval(d.rep); }; d.rep = setInterval(go, 100); go(); }, 260);
 });
 addEventListener('pointermove', ev => {
   if (!drag || ev.pointerId !== drag.id || drag.held || stuck(drag.i)) return;
@@ -465,11 +550,11 @@ document.querySelector('.tray').addEventListener('keydown', ev => {
   }
 });
 $('orders').onclick = ev => { const b = ev.target.closest('.ord'); if (b) deliver(+b.dataset.n); };
-$('task').onclick = ev => { if (ev.target.closest('#fix')) repair(); };
+$('task').onclick = ev => { if (ev.target.closest('#fix')) repair(); if (ev.target.closest('#to-shop')) shop(nextUp()); };
 $('line').onclick = ev => { if (ev.target.closest('#claim')) claim(); };
 $('tip-skip').onclick = () => { S.tut = 9; save(); render(); };
 $('gens').onclick = ev => { const b = ev.target.closest('button'); if (b && !b.disabled) chain(b.dataset.k); };
-$('info').onclick = ev => { const a = S.cells[sel]; ({ 'a-boost': () => boost(sel), 'a-split': () => split(sel), 'a-sell': () => sell(sel), 'a-undo': unsell, 'a-chain': () => chain(a.c) })[ev.target.closest('button')?.id]?.(); };
+$('info').onclick = ev => { const a = S.cells[sel]; ({ 'a-boost': () => boost(sel), 'a-split': () => split(sel), 'a-sell': () => sell(sel), 'a-undo': unsell, 'a-chain': () => chain(a.c), 'a-up': () => shop(a.c) })[ev.target.closest('button')?.id]?.(); };
 const view = v => { document.querySelector('.app').dataset.view = v; for (const k of ['bench', 'station']) $('t-' + k).setAttribute('aria-pressed', k === v); if (v === 'station') { scrollTo(0, 0); look(S.done); } };
 $('t-bench').onclick = () => view('bench'); $('t-station').onclick = () => view('station');
 $('menu').onclick = menu; $('chores').onclick = chores; $('mark').onclick = chores; $('journal').onclick = journal; $('broom').onclick = tidy;
@@ -479,7 +564,7 @@ $('snd').onclick = () => { S.snd ^= 1; save(); render(); ping(3); };
 $('mus').onclick = () => { S.mus ^= 1; save(); render(); audio(); };
 $('modal').addEventListener('keydown', ev => {
   if (ev.key === 'Escape') ($('skip') || $('ok') || $('next') || $('pick-0'))?.click();
-  if (ev.key === 'Tab') { const f = [...$('modal').querySelectorAll('button,textarea')], k = f.indexOf(document.activeElement) + (ev.shiftKey ? -1 : 1); f[(k + f.length) % f.length].focus(); ev.preventDefault(); }
+  if (ev.key === 'Tab') { const f = [...$('modal').querySelectorAll('button:not(:disabled),textarea')], k = f.indexOf(document.activeElement) + (ev.shiftKey ? -1 : 1); f[(k + f.length) % f.length].focus(); ev.preventDefault(); }
 });
 
 // The Android back button calls this. True means the game used the press.
